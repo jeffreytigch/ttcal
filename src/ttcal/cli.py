@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -33,7 +34,7 @@ def _setup_logging(level: str) -> None:
 
 
 def _open(config: Config) -> tuple[Store, TimeTaggerClient, CalendarClient]:
-    store = Store(config.state_db)
+    store = Store(config.state_db, dry_run=config.dry_run)
     tt = TimeTaggerClient(
         config.timetagger_api_url,
         token=config.timetagger_token,
@@ -331,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args) or 0)
+    except (OSError, sqlite3.Error) as err:
+        if not getattr(args, "dry_run", False):
+            raise
+        print(f"cannot complete dry-run: {err}", file=sys.stderr)
+        return 1
     except ConfigError as err:
         print(f"configuration error: {err}", file=sys.stderr)
         return 2

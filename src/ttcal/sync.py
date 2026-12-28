@@ -411,6 +411,8 @@ class Syncer:
             if record is not None and not record.hidden:
                 self._restore_from_record(pair, record, report)
             elif record_changed and record is not None and record.hidden:
+                if self.config.dry_run:
+                    return
                 self.store.save_pair(
                     replace(
                         pair,
