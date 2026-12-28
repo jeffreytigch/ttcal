@@ -12,8 +12,11 @@ import json
 import sqlite3
 import time
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from typing import Any
 
 SCHEMA = """
@@ -93,9 +96,54 @@ def _pair_from_row(row: sqlite3.Row) -> Pair:
     )
 
 
+def _signature(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _load_preview(path: Path, db: sqlite3.Connection) -> None:
+    """Let SQLite replay committed WAL frames on a private copy.
+
+    Even read-only connections can touch shared memory, while immutable
+    connections ignore the WAL. Never open the original with SQLite.
+    """
+    path = path.resolve()
+    wal = Path(f"{path}-wal")
+    journal = Path(f"{path}-journal")
+    before = _signature(path), _signature(wal)
+    if _signature(journal) or (before[0] is None and before[1]):
+        raise OSError("cannot safely preview state with an outstanding journal")
+    if before[0] is None:
+        db.executescript(SCHEMA)
+        return
+
+    with TemporaryDirectory() as directory:
+        copy = Path(directory) / "state.db"
+        copyfile(path, copy)
+        if before[1]:
+            copyfile(wal, f"{copy}-wal")
+        if before != (_signature(path), _signature(wal)) or _signature(journal):
+            raise OSError("state changed during dry-run snapshot; retry when idle")
+        with closing(sqlite3.connect(copy)) as source:
+            source.backup(db)
+
+
 class Store:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, dry_run: bool = False) -> None:
         self.path = Path(path)
+        if dry_run:
+            self.db = sqlite3.connect(":memory:")
+            self.db.row_factory = sqlite3.Row
+            try:
+                _load_preview(self.path, self.db)
+                self.db.execute("PRAGMA query_only=ON")
+            except (OSError, sqlite3.Error):
+                self.db.close()
+                raise
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
