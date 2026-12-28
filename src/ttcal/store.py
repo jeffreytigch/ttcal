@@ -147,7 +147,32 @@ class Store:
         ).fetchall()
         return [_pair_from_row(row) for row in rows]
 
+    def rebuild_pairs(self, plan: list[Pair]) -> Pair | None:
+        """Apply a one-to-one plan atomically or return the conflicting pair."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for pair in plan:
+                existing = self.pair_for_record(pair.record_key)
+                if existing and (
+                    existing.uid != pair.uid or existing.state != STATE_ACTIVE
+                ):
+                    return existing
+                owner = self.pair_for_uid(pair.uid)
+                if owner and owner.record_key != pair.record_key:
+                    return owner
+                if pair.href:
+                    linked = self.pair_for_href(pair.href)
+                    if linked and linked.uid != pair.uid:
+                        return linked
+            for pair in plan:
+                self._write_pair(pair)
+        return None
+
     def save_pair(self, pair: Pair) -> None:
+        with self.db:
+            self._write_pair(pair)
+
+    def _write_pair(self, pair: Pair) -> None:
         self.db.execute(
             """
             INSERT INTO pairs (record_key, uid, href, record_hash, event_hash,
@@ -175,7 +200,6 @@ class Store:
                 pair.updated_at or int(time.time()),
             ),
         )
-        self.db.commit()
 
     def delete_pair(self, record_key: str) -> None:
         self.db.execute("DELETE FROM pairs WHERE record_key = ?", (record_key,))

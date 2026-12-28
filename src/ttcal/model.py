@@ -157,6 +157,11 @@ def record_payload(fields: RecordFields) -> dict[str, Any]:
     }
 
 
+def event_to_record(event: EventFields) -> tuple[int, int, str]:
+    end = event.end if event.end > event.start else event.start + MIN_DURATION
+    return event.start, end, record_ds_from_summary(event.summary)
+
+
 def record_to_event(record: RecordFields, uid: str) -> tuple[int, int, str]:
     """Map a record to event start/end/summary, clamping the duration."""
     start = int(record.t1)

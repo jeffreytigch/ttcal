@@ -348,7 +348,7 @@ class Syncer:
     def _import_event(self, event: CalEvent, report: SyncReport) -> None:
         self._summary_warning(event.summary, event.href)
         try:
-            ds = model.record_ds_from_summary(event.summary)
+            start, end, ds = model.event_to_record(event.fields)
         except UnsupportedEvent as err:
             report.skipped += 1
             report.skipped_hrefs.add(event.href)
@@ -357,9 +357,6 @@ class Syncer:
                 self.store.add_skip(event.href, event.uid, err.reason, err.detail)
             return
 
-        start, end = event.start, event.end
-        if end <= start:
-            end = start + model.MIN_DURATION
         record = RecordFields(
             key=model.new_record_key(),
             t1=start,
@@ -479,16 +476,13 @@ class Syncer:
     def _push_event(self, pair: Pair, event: CalEvent, report: SyncReport) -> None:
         self._summary_warning(event.summary, event.href)
         try:
-            ds = model.record_ds_from_summary(event.summary)
+            start, end, ds = model.event_to_record(event.fields)
         except UnsupportedEvent as err:
             report.skipped_hrefs.add(event.href)
             report.errors.append(f"{event.href}: {err.reason}")
             log.warning("cannot mirror event %s: %s", event.href, err.detail)
             return
 
-        start, end = event.start, event.end
-        if end <= start:
-            end = start + model.MIN_DURATION
         record = RecordFields(
             key=pair.record_key,
             t1=start,
