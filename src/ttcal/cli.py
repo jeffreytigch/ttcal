@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
 
@@ -233,30 +234,43 @@ def cmd_repair(args: argparse.Namespace) -> int:
             return 0
         now = time.time()
         records = tt.records(int(now - config.backfill_days * 86400), int(now + 86400))
-        by_content: dict[tuple[int, int, str], dict] = {}
+        groups = defaultdict(lambda: ([], []))
+        keys, uids, hrefs = Counter(), Counter(), Counter()
         for payload in records:
             record = model.record_from_payload(payload)
-            if record.hidden or record.running:
-                continue
-            by_content[(record.t1, record.t2, record.ds)] = payload
+            if not record.hidden and not record.running:
+                groups[record.t1, record.t2, record.ds][0].append(record)
+                keys[record.key] += 1
 
-        changes = cal.changes(None)
-        matched = 0
-        unmatched = 0
-        for event in changes.events:
+        for event in cal.changes(None).events:
             try:
-                ds = model.record_ds_from_summary(event.summary)
+                content = model.event_to_record(event.fields)
             except model.UnsupportedEvent:
                 continue
-            start, end = event.start, event.end
-            if end <= start:
-                end = start + model.MIN_DURATION
-            payload = by_content.get((start, end, ds))
-            if payload is None:
-                unmatched += 1
+            groups[content][1].append(event)
+            uids[event.uid] += 1
+            hrefs[event.href] += 1
+
+        plan = []
+        ambiguous = False
+        for candidates, events in groups.values():
+            record_keys = [r.key for r in candidates]
+            event_uids = [e.uid for e in events]
+            if not candidates or not events:
+                print(f"unmatched records {record_keys}, events {event_uids}")
                 continue
-            record = model.record_from_payload(payload)
-            store.save_pair(
+            if (
+                len(candidates) != 1
+                or len(events) != 1
+                or keys[record_keys[0]] != 1
+                or uids[event_uids[0]] != 1
+                or hrefs[events[0].href] != 1
+            ):
+                print(f"ambiguous records {record_keys}, events {event_uids}")
+                ambiguous = True
+                continue
+            record, event = candidates[0], events[0]
+            plan.append(
                 Pair(
                     record_key=record.key,
                     uid=event.uid,
@@ -269,8 +283,16 @@ def cmd_repair(args: argparse.Namespace) -> int:
                     updated_at=int(now),
                 )
             )
-            matched += 1
-        print(f"rebuilt {matched} pair(s); {unmatched} event(s) had no record match")
+        if ambiguous:
+            print("rebuilt 0 pairs; keep sync paused. Restore a backup or make")
+            print("each match unique on both sides and rerun repair --rebuild.")
+            return 1
+        conflict = store.rebuild_pairs(plan)
+        if conflict:
+            print(f"existing pair: {conflict.record_key} -> {conflict.uid}")
+            print("rebuilt 0 pairs; resolve the pairing conflict before resuming sync")
+            return 1
+        print(f"rebuilt {len(plan)} pair(s)")
         return 0
     finally:
         store.close()
