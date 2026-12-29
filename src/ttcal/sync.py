@@ -174,7 +174,8 @@ class Syncer:
             changes = self.cal.changes(self.store.get_cursor(CURSOR_CAL))
 
         tt_records, server_time = self._read_timetagger(now)
-        deleted = self._deleted_hrefs(changes, pairs)
+        current_skip_hrefs = {item.href for item in changes.skips}
+        deleted = self._deleted_hrefs(changes, pairs, current_skip_hrefs)
         self._guard_mass_deletion(deleted, pairs)
 
         tt_by_key = {r["key"]: model.record_from_payload(r) for r in tt_records}
@@ -196,6 +197,9 @@ class Syncer:
         for key, record in tt_by_key.items():
             pair = pairs_by_key.get(key)
             if pair is None:
+                continue
+            # A simultaneous record edit must not overwrite a skipped resource.
+            if pair.href in current_skip_hrefs and pair.href not in deleted:
                 continue
             self._guard(
                 report,
@@ -221,9 +225,7 @@ class Syncer:
 
         # -- skips --------------------------------------------------------
         previous_skips = {row["href"]: row for row in self.store.list_skips()}
-        current_skip_hrefs = set()
         for item in changes.skips:
-            current_skip_hrefs.add(item.href)
             prev = previous_skips.get(item.href)
             if prev is None or prev["reason"] != item.reason:
                 report.skipped += 1
@@ -289,10 +291,14 @@ class Syncer:
         except TimeTaggerError as err:
             raise SyncError(str(err)) from None
 
-    def _deleted_hrefs(self, changes: CalChanges, pairs: list[Pair]) -> set[str]:
+    def _deleted_hrefs(
+        self, changes: CalChanges, pairs: list[Pair], skipped_hrefs: set[str]
+    ) -> set[str]:
         deleted = set(changes.deleted_hrefs)
         if changes.full:
             present = {e.href for e in changes.events}
+            # A skipped resource still exists, even if its UID could not be read.
+            present.update(skipped_hrefs)
             for pair in pairs:
                 if (
                     pair.state == STATE_ACTIVE
